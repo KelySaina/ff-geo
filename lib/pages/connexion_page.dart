@@ -41,6 +41,10 @@ class _ConnexionPageState extends State<ConnexionPage> {
 
       if (!mounted) return;
 
+      // Retour à l'écran appelant : celui-ci écoute `authStateChanges`
+      // et se met à jour tout seul.
+      Navigator.pop(context, true);
+
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Connexion réussie !'),

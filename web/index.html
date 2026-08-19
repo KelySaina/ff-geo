@@ -31,6 +31,20 @@
 
   <title>geolocal_app</title>
   <link rel="manifest" href="manifest.json">
+
+  <!--
+    google_maps_flutter s'appuie sur l'API « Maps JavaScript » sur le web :
+    sans ce script, CartePage n'affiche aucune carte.
+
+    Une clé de navigateur est publique par nature (elle part dans le bundle) :
+    la protection ne vient pas du secret mais de la restriction. Dans Google
+    Cloud Console → API et services → Identifiants, restreindre cette clé
+    « par référent HTTP » aux domaines servant l'application, et limiter les
+    API autorisées à « Maps JavaScript API ».
+  -->
+  <script
+    src="https://maps.googleapis.com/maps/api/js?key=AIzaSyB8yh-D9xt84_aGcFGZCGshgLlFcXX9r98&loading=async"
+    async defer></script>
 </head>
 <body>
   <!--

@@ -1,9 +1,15 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../models/etablissement.dart';
 import '../services/etablissement_service.dart';
+import 'connexion_page.dart';
+import 'reservation_page.dart';
 
 class CartePage extends StatefulWidget {
   const CartePage({super.key});
@@ -17,9 +23,17 @@ class _CartePageState extends State<CartePage> {
 
   Position? _position;
 
-  bool _chargement = true;
+  /// Le catalogue et la position sont deux chargements indépendants : une
+  /// permission GPS refusée ne doit pas vider la liste des établissements.
+  bool _chargementEtablissements = true;
+  bool _chargementPosition = true;
+
+  String? _erreurEtablissements;
+  String? _messagePosition;
 
   final EtablissementService _service = EtablissementService();
+
+  StreamSubscription<List<Etablissement>>? _abonnement;
 
   List<Etablissement> _etablissements = [];
   List<Etablissement> _resultats = [];
@@ -46,13 +60,49 @@ class _CartePageState extends State<CartePage> {
       _filtrerEtablissements,
     );
 
+    _ecouterEtablissements();
     _chargerPosition();
   }
 
   @override
   void dispose() {
+    _abonnement?.cancel();
     _rechercheController.dispose();
     super.dispose();
+  }
+
+  // ============================================================
+  // FIRESTORE
+  // ============================================================
+
+  /// Abonnement temps réel : un établissement ajouté dans Firestore
+  /// apparaît sans recharger l'écran.
+  void _ecouterEtablissements() {
+    _abonnement?.cancel();
+
+    _abonnement = _service.getEtablissements().listen(
+      (liste) {
+        if (!mounted) return;
+
+        setState(() {
+          _etablissements = liste;
+          _chargementEtablissements = false;
+          _erreurEtablissements = null;
+        });
+
+        _filtrerEtablissements();
+      },
+      onError: (erreur) {
+        debugPrint('Erreur Firestore : $erreur');
+
+        if (!mounted) return;
+
+        setState(() {
+          _chargementEtablissements = false;
+          _erreurEtablissements = erreur.toString();
+        });
+      },
+    );
   }
 
   // ============================================================
@@ -60,18 +110,27 @@ class _CartePageState extends State<CartePage> {
   // ============================================================
 
   Future<void> _chargerPosition() async {
+    if (!mounted) return;
+
+    setState(() {
+      _chargementPosition = true;
+      _messagePosition = null;
+    });
+
     try {
       final serviceActif =
       await Geolocator.isLocationServiceEnabled();
 
       if (!serviceActif) {
-        await Geolocator.openLocationSettings();
+        // `openLocationSettings` n'existe pas sur le web : l'utilisateur
+        // doit passer par les réglages du navigateur.
+        if (!kIsWeb) {
+          await Geolocator.openLocationSettings();
+        }
 
-        if (!mounted) return;
-
-        setState(() {
-          _chargement = false;
-        });
+        _terminerPosition(
+          'Le service de localisation est désactivé.',
+        );
 
         return;
       }
@@ -85,11 +144,9 @@ class _CartePageState extends State<CartePage> {
 
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
-        if (!mounted) return;
-
-        setState(() {
-          _chargement = false;
-        });
+        _terminerPosition(
+          'Permission de localisation refusée.',
+        );
 
         return;
       }
@@ -105,54 +162,28 @@ class _CartePageState extends State<CartePage> {
 
       setState(() {
         _position = position;
-        _chargement = false;
+        _chargementPosition = false;
+        _messagePosition = null;
       });
 
-      await _chargerEtablissements();
-
+      _mettreAJourMarkers(_resultats);
       _centrerSurPosition();
     } catch (e) {
       debugPrint('Erreur GPS : $e');
 
-      if (!mounted) return;
-
-      setState(() {
-        _chargement = false;
-      });
+      _terminerPosition(
+        'Position indisponible : $e',
+      );
     }
   }
 
-  // ============================================================
-  // FIRESTORE
-  // ============================================================
+  void _terminerPosition(String message) {
+    if (!mounted) return;
 
-  Future<void> _chargerEtablissements() async {
-    try {
-      final liste =
-      await _service.getEtablissements().first;
-
-      if (!mounted) return;
-
-      setState(() {
-        _etablissements = liste;
-      });
-
-      _filtrerEtablissements();
-    } catch (e) {
-      debugPrint(
-        'Erreur Firestore : $e',
-      );
-
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Impossible de charger les établissements : $e',
-          ),
-        ),
-      );
-    }
+    setState(() {
+      _chargementPosition = false;
+      _messagePosition = message;
+    });
   }
 
   // ============================================================
@@ -295,6 +326,94 @@ class _CartePageState extends State<CartePage> {
     );
   }
 
+  /// Point de repli quand la position de l'utilisateur est inconnue :
+  /// on cadre le premier établissement disponible.
+  CameraPosition get _cameraInitiale {
+    if (_position != null) {
+      return CameraPosition(
+        target: LatLng(
+          _position!.latitude,
+          _position!.longitude,
+        ),
+        zoom: 14,
+      );
+    }
+
+    if (_resultats.isNotEmpty) {
+      return CameraPosition(
+        target: LatLng(
+          _resultats.first.latitude,
+          _resultats.first.longitude,
+        ),
+        zoom: 12,
+      );
+    }
+
+    // Antananarivo, par défaut.
+    return const CameraPosition(
+      target: LatLng(-18.8792, 47.5079),
+      zoom: 11,
+    );
+  }
+
+  // ============================================================
+  // RESERVATION
+  // ============================================================
+
+  Future<void> _reserver(
+      Etablissement etablissement,
+      ) async {
+    // Les règles Firestore refuseraient l'écriture : autant guider
+    // l'utilisateur vers la connexion plutôt que d'échouer.
+    if (FirebaseAuth.instance.currentUser == null) {
+      final continuer = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Connexion requise'),
+          content: const Text(
+            'Vous devez être connecté pour réserver un établissement.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Plus tard'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Se connecter'),
+            ),
+          ],
+        ),
+      );
+
+      if (continuer != true || !mounted) return;
+
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => const ConnexionPage(),
+        ),
+      );
+
+      if (!mounted) return;
+
+      if (FirebaseAuth.instance.currentUser == null) {
+        return;
+      }
+    }
+
+    if (!mounted) return;
+
+    await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (context) => ReservationPage(
+          etablissement: etablissement,
+        ),
+      ),
+    );
+  }
+
   // ============================================================
   // DETAILS
   // ============================================================
@@ -358,6 +477,21 @@ class _CartePageState extends State<CartePage> {
                   ],
                 ),
 
+                if (etablissement.telephone.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      const Icon(Icons.phone),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          etablissement.telephone,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+
                 const SizedBox(height: 8),
 
                 Row(
@@ -381,15 +515,7 @@ class _CartePageState extends State<CartePage> {
                   child: ElevatedButton.icon(
                     onPressed: () {
                       Navigator.pop(context);
-
-                      ScaffoldMessenger.of(context)
-                          .showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Réserver chez ${etablissement.nom}',
-                          ),
-                        ),
-                      );
+                      _reserver(etablissement);
                     },
                     icon: const Icon(
                       Icons.calendar_month,
@@ -412,29 +538,72 @@ class _CartePageState extends State<CartePage> {
   // ============================================================
 
   Widget _construireCarte() {
-    if (_position == null) {
+    if (_chargementPosition && _position == null) {
       return const Center(
-        child: Text(
-          'Position indisponible',
-        ),
+        child: CircularProgressIndicator(),
       );
     }
 
-    return GoogleMap(
-      onMapCreated: _onMapCreated,
-      initialCameraPosition: CameraPosition(
-        target: LatLng(
-          _position!.latitude,
-          _position!.longitude,
+    return Stack(
+      children: [
+        GoogleMap(
+          onMapCreated: _onMapCreated,
+          initialCameraPosition: _cameraInitiale,
+          markers: _markers,
+          myLocationEnabled: _position != null,
+          myLocationButtonEnabled: _position != null,
+          zoomControlsEnabled: true,
+          mapToolbarEnabled: true,
+          compassEnabled: true,
         ),
-        zoom: 14,
-      ),
-      markers: _markers,
-      myLocationEnabled: true,
-      myLocationButtonEnabled: true,
-      zoomControlsEnabled: true,
-      mapToolbarEnabled: true,
-      compassEnabled: true,
+
+        // Bandeau discret quand on n'a pas la position de l'utilisateur :
+        // la carte et la liste restent exploitables.
+        if (_position == null && _messagePosition != null)
+          Positioned(
+            left: 8,
+            right: 8,
+            top: 8,
+            child: Material(
+              color: Colors.black.withValues(alpha: 0.65),
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.location_off,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _messagePosition!,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _chargerPosition,
+                      child: const Text(
+                        'Réessayer',
+                        style: TextStyle(
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -566,25 +735,85 @@ class _CartePageState extends State<CartePage> {
   }
 
   // ============================================================
+  // LISTE
+  // ============================================================
+
+  Widget _construireListe() {
+    if (_chargementEtablissements) {
+      return const Center(
+        child: CircularProgressIndicator(),
+      );
+    }
+
+    if (_erreurEtablissements != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(
+                Icons.cloud_off,
+                size: 48,
+                color: Colors.grey,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Impossible de charger les établissements.\n'
+                '$_erreurEtablissements',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _ecouterEtablissements,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Réessayer'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_resultats.isEmpty) {
+      final catalogueVide = _etablissements.isEmpty;
+
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(
+            catalogueVide
+                ? 'Aucun établissement n’est encore enregistré '
+                    'dans la base.'
+                : 'Aucun établissement ne correspond à votre recherche.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(
+        horizontal: 16,
+      ),
+      itemCount: _resultats.length,
+      itemBuilder: (
+          context,
+          index,
+          ) {
+        return _construireCarteEtablissement(
+          _resultats[index],
+        );
+      },
+    );
+  }
+
+  // ============================================================
   // INTERFACE
   // ============================================================
 
   @override
   Widget build(BuildContext context) {
-    if (_chargement) {
-      return Scaffold(
-        appBar: AppBar(
-          title: const Text(
-            'Explorer',
-          ),
-          centerTitle: true,
-        ),
-        body: const Center(
-          child: CircularProgressIndicator(),
-        ),
-      );
-    }
-
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -729,37 +958,14 @@ class _CartePageState extends State<CartePage> {
           // ----------------------------------------------------
 
           Expanded(
-            child: _resultats.isEmpty
-                ? const Center(
-              child: Padding(
-                padding: EdgeInsets.all(20),
-                child: Text(
-                  'Aucun établissement trouvé.',
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            )
-                : ListView.builder(
-              padding:
-              const EdgeInsets.symmetric(
-                horizontal: 16,
-              ),
-              itemCount: _resultats.length,
-              itemBuilder: (
-                  context,
-                  index,
-                  ) {
-                return _construireCarteEtablissement(
-                  _resultats[index],
-                );
-              },
-            ),
+            child: _construireListe(),
           ),
         ],
       ),
 
       floatingActionButton: FloatingActionButton(
         onPressed: _chargerPosition,
+        tooltip: 'Recentrer sur ma position',
         child: const Icon(
           Icons.my_location,
         ),

@@ -26,6 +26,12 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- geolocator : sans ces descriptions, iOS refuse la demande de
+	     permission et la localisation échoue silencieusement. -->
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>GeoLocal utilise votre position pour afficher les établissements proches de vous et vous permettre de réserver.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>GeoLocal partage votre position en temps réel lorsque vous activez le partage, afin que les établissements puissent vous localiser.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -1,0 +1,13 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "etablissements",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "categorie", "order": "ASCENDING" },
+        { "fieldPath": "note", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

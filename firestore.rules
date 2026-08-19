@@ -1,0 +1,94 @@
+rules_version = '2';
+
+// Règles de sécurité de geolocal-app.
+//
+// Déployer avec :
+//   firebase deploy --only firestore:rules
+//
+// Principe : tout est refusé par défaut, chaque collection ouvre le minimum.
+// Les positions GPS et les emails ne doivent JAMAIS être lisibles par autrui.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------
+    // Catalogue des établissements
+    //
+    // Lecture publique : l'écran « Explorer » est consultable sans compte.
+    // Écriture refusée au client : le catalogue est alimenté depuis la
+    // console Firebase ou un script d'administration (clé de service), qui
+    // passe par l'Admin SDK et n'est donc pas soumis à ces règles.
+    // ------------------------------------------------------------------
+    match /etablissements/{etablissementId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Profil et position en temps réel d'un utilisateur
+    //
+    // Strictement privé : seul le propriétaire du document y accède.
+    // C'est cette règle qui referme la fuite des emails et des
+    // coordonnées GPS.
+    // ------------------------------------------------------------------
+    match /users/{uid} {
+      allow read: if request.auth != null
+                  && request.auth.uid == uid;
+
+      // La propriété est déjà portée par le chemin du document, donc le
+      // champ `uid` n'est pas exigé : LocalisationPage écrit la position
+      // avec `SetOptions(merge: true)`, ce qui devient une création si le
+      // profil n'existe pas encore et n'envoie alors ni `uid` ni `email`.
+      // On vérifie seulement qu'un `uid` présent est bien le bon.
+      allow create: if request.auth != null
+                    && request.auth.uid == uid
+                    && (!('uid' in request.resource.data)
+                        || request.resource.data.uid == uid);
+
+      // Mise à jour de la position (latitude/longitude/accuracy/isOnline/
+      // lastSeen) : le propriétaire, et il ne peut pas réécrire son uid.
+      allow update: if request.auth != null
+                    && request.auth.uid == uid
+                    && (!('uid' in request.resource.data)
+                        || request.resource.data.uid == uid);
+
+      allow delete: if request.auth != null
+                    && request.auth.uid == uid;
+    }
+
+    // ------------------------------------------------------------------
+    // Réservations
+    //
+    // Chaque document appartient à son auteur via le champ `uid`.
+    // La création impose que l'uid écrit soit celui de l'appelant : on ne
+    // peut pas réserver au nom de quelqu'un d'autre. La mise à jour est
+    // limitée au statut et au contenu de la réservation, sans changement
+    // de propriétaire.
+    // ------------------------------------------------------------------
+    match /reservations/{reservationId} {
+      allow read: if request.auth != null
+                  && request.auth.uid == resource.data.uid;
+
+      allow create: if request.auth != null
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.nombrePersonnes is int
+                    && request.resource.data.nombrePersonnes >= 1
+                    && request.resource.data.etablissementId is string
+                    && request.resource.data.etablissementId.size() > 0;
+
+      allow update: if request.auth != null
+                    && request.auth.uid == resource.data.uid
+                    && request.resource.data.uid == resource.data.uid;
+
+      allow delete: if request.auth != null
+                    && request.auth.uid == resource.data.uid;
+    }
+
+    // ------------------------------------------------------------------
+    // Tout le reste est refusé.
+    // ------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
