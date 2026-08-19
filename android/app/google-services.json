@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "759273696448",
+    "project_id": "geolocal-app",
+    "storage_bucket": "geolocal-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:759273696448:android:5396cf79344bcff0485125",
+        "android_client_info": {
+          "package_name": "com.example.geolocal_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyASdLqIiATKi_dDVfa8ZEPnhT2vugr_w9k"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
